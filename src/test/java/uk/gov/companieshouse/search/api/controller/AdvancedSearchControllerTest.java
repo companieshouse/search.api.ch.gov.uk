@@ -39,10 +39,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
+import java.util.Optional;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
+import uk.gov.companieshouse.search.api.service.search.impl.advanced.AdvancedSearchCsvService;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
+import uk.gov.companieshouse.search.api.model.response.ResponseStatus;
 import org.springframework.http.ResponseEntity;
 import uk.gov.companieshouse.api.model.company.CompanyProfileApi;
 import uk.gov.companieshouse.environment.EnvironmentReader;
@@ -70,6 +74,9 @@ class AdvancedSearchControllerTest {
 
     @Mock
     private AdvancedSearchIndexService mockSearchIndexService;
+
+    @Mock
+    private AdvancedSearchCsvService mockCsvService;
 
     @Mock
     private ApiToResponseMapper mockApiToResponseMapper;
@@ -306,63 +313,40 @@ class AdvancedSearchControllerTest {
     }
 
     @Test
-    void testCsv() throws Exception{
-        ResponseObject responseObject =
-                new ResponseObject(SEARCH_FOUND, createSearchResults());
+    void testCsv_streamsBody() throws Exception {
+        AdvancedSearchQueryParams params = new AdvancedSearchQueryParams();
+        StreamingResponseBody body = out -> out.write("csv".getBytes());
 
-        AdvancedSearchQueryParams advancedSearchQueryParams = new AdvancedSearchQueryParams();
-        advancedSearchQueryParams.setCompanyNameIncludes(COMPANY_NAME_INCLUDES);
-        advancedSearchQueryParams.setSicCodes(SIC_CODES_LIST);
-
-        when(mockQueryParamMapper.mapAdvancedQueryParameters(START_INDEX, COMPANY_NAME_INCLUDES, LOCATION,
+        when(mockQueryParamMapper.mapAdvancedQueryParameters(null, COMPANY_NAME_INCLUDES, LOCATION,
                 INCORPORATED_FROM, INCORPORATED_TO, COMPANY_STATUS_LIST, SIC_CODES_LIST, COMPANY_TYPES_LIST,
-                COMPANY_SUBTYPES_LIST, DISSOLVED_FROM, DISSOLVED_TO, COMPANY_NAME_EXCLUDES, SIZE))
-                .thenReturn(advancedSearchQueryParams);
-        when(mockSearchIndexService.searchAdvanced(any(), anyString())).thenReturn(responseObject);
-        when(mockApiToResponseMapper.map(responseObject))
-                .thenReturn(ResponseEntity.status(HttpStatus.OK).body(responseObject.getData()));
+                COMPANY_SUBTYPES_LIST, DISSOLVED_FROM, DISSOLVED_TO, COMPANY_NAME_EXCLUDES, null))
+                .thenReturn(params);
+        when(mockCsvService.prepareCsv(params, REQUEST_ID)).thenReturn(Optional.of(body));
 
-        ResponseEntity<Object> response = advancedSearchController.searchToCsv(START_INDEX, COMPANY_NAME_INCLUDES, LOCATION, INCORPORATED_FROM,
-                INCORPORATED_TO, COMPANY_STATUS_LIST, SIC_CODES_LIST, COMPANY_TYPES_LIST, COMPANY_SUBTYPES_LIST,
-                DISSOLVED_FROM, DISSOLVED_TO, COMPANY_NAME_EXCLUDES, SIZE, REQUEST_ID);
+        ResponseEntity<Object> response = advancedSearchController.searchToCsv(COMPANY_NAME_INCLUDES, LOCATION,
+                INCORPORATED_FROM, INCORPORATED_TO, COMPANY_STATUS_LIST, SIC_CODES_LIST, COMPANY_TYPES_LIST,
+                COMPANY_SUBTYPES_LIST, DISSOLVED_FROM, DISSOLVED_TO, COMPANY_NAME_EXCLUDES, REQUEST_ID);
 
-        String body = (String) response.getBody();
-        assertEquals(HttpStatus.OK, response.getStatusCode());
-        assertTrue(body.startsWith("company_name,company_number,company_status,company_type,company_subtype,dissolution_date,incorporation_date,removed_date,registered_date,nature_of_business,registered_office_address"));
-        assertTrue(body.contains("123 Fake Street Cambeford England ER8 8IU"));
+        assertEquals(OK, response.getStatusCode());
+        assertSame(body, response.getBody());
+        assertEquals("text/csv", response.getHeaders().getContentType().getType() + "/"
+                + response.getHeaders().getContentType().getSubtype());
     }
 
     @Test
-    void testCsv_noCountry() throws Exception {
+    void testCsv_noResults() throws Exception {
+        AdvancedSearchQueryParams params = new AdvancedSearchQueryParams();
+        when(mockQueryParamMapper.mapAdvancedQueryParameters(any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any())).thenReturn(params);
+        when(mockCsvService.prepareCsv(params, REQUEST_ID)).thenReturn(Optional.empty());
+        when(mockApiToResponseMapper.map(responseObjectCaptor.capture()))
+                .thenReturn(ResponseEntity.status(HttpStatus.NOT_FOUND).build());
 
-        Address address = new Address();
-        address.setAddressLine1("123 Fake Street");
-        address.setLocality("Cambeford");
-        address.setPostalCode("ER8 8IU");
+        ResponseEntity<Object> response = advancedSearchController.searchToCsv(null, null, null, null, null,
+                null, null, null, null, null, null, REQUEST_ID);
 
-        ResponseObject responseObject =
-                new ResponseObject(SEARCH_FOUND, createSearchResults(address));
-
-        AdvancedSearchQueryParams advancedSearchQueryParams = new AdvancedSearchQueryParams();
-        advancedSearchQueryParams.setCompanyNameIncludes(COMPANY_NAME_INCLUDES);
-        advancedSearchQueryParams.setSicCodes(SIC_CODES_LIST);
-
-        when(mockQueryParamMapper.mapAdvancedQueryParameters(START_INDEX, COMPANY_NAME_INCLUDES, LOCATION,
-                INCORPORATED_FROM, INCORPORATED_TO, COMPANY_STATUS_LIST, SIC_CODES_LIST, COMPANY_TYPES_LIST,
-                COMPANY_SUBTYPES_LIST, DISSOLVED_FROM, DISSOLVED_TO, COMPANY_NAME_EXCLUDES, SIZE))
-                .thenReturn(advancedSearchQueryParams);
-        when(mockSearchIndexService.searchAdvanced(any(), anyString())).thenReturn(responseObject);
-        when(mockApiToResponseMapper.map(responseObject))
-                .thenReturn(ResponseEntity.status(HttpStatus.OK).body(responseObject.getData()));
-
-        ResponseEntity<Object> response = advancedSearchController.searchToCsv(START_INDEX, COMPANY_NAME_INCLUDES, LOCATION, INCORPORATED_FROM,
-                INCORPORATED_TO, COMPANY_STATUS_LIST, SIC_CODES_LIST, COMPANY_TYPES_LIST, COMPANY_SUBTYPES_LIST,
-                DISSOLVED_FROM, DISSOLVED_TO, COMPANY_NAME_EXCLUDES, SIZE, REQUEST_ID);
-
-        String body = (String) response.getBody();
-        assertEquals(HttpStatus.OK, response.getStatusCode());
-        assertTrue(body.startsWith("company_name,company_number,company_status,company_type,company_subtype,dissolution_date,incorporation_date,removed_date,registered_date,nature_of_business,registered_office_address"));
-        assertTrue(body.contains("123 Fake Street Cambeford ER8 8IU"));
+        assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
+        assertEquals(ResponseStatus.SEARCH_NOT_FOUND, responseObjectCaptor.getValue().getStatus());
     }
 
     private void testReturnsBadRequest(String companyNumber) {

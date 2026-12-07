@@ -1,7 +1,6 @@
 package uk.gov.companieshouse.search.api.controller;
 
 import static uk.gov.companieshouse.search.api.logging.LoggingUtils.*;
-import static uk.gov.companieshouse.search.api.util.CsvUtils.escapeReservedCsvCharacters;
 
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
@@ -9,6 +8,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -22,19 +22,21 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 import uk.gov.companieshouse.api.model.company.CompanyProfileApi;
 import uk.gov.companieshouse.logging.util.DataMap;
 import uk.gov.companieshouse.search.api.exception.DateFormatException;
 import uk.gov.companieshouse.search.api.exception.MappingException;
+import uk.gov.companieshouse.search.api.exception.SearchException;
 import uk.gov.companieshouse.search.api.exception.SizeException;
 import uk.gov.companieshouse.search.api.mapper.AdvancedQueryParamMapper;
 import uk.gov.companieshouse.search.api.mapper.ApiToResponseMapper;
 import uk.gov.companieshouse.search.api.model.AdvancedSearchQueryParams;
-import uk.gov.companieshouse.search.api.model.esdatamodel.Address;
 import uk.gov.companieshouse.search.api.model.esdatamodel.Company;
 import uk.gov.companieshouse.search.api.model.response.ResponseObject;
 import uk.gov.companieshouse.search.api.model.response.ResponseStatus;
 import uk.gov.companieshouse.search.api.service.delete.advanced.AdvancedSearchDeleteService;
+import uk.gov.companieshouse.search.api.service.search.impl.advanced.AdvancedSearchCsvService;
 import uk.gov.companieshouse.search.api.service.search.impl.advanced.AdvancedSearchIndexService;
 import uk.gov.companieshouse.search.api.service.upsert.UpsertCompanyService;
 import uk.gov.companieshouse.search.api.util.ConfiguredIndexNamesProvider;
@@ -60,17 +62,19 @@ public class AdvancedSearchController {
 
     private final AdvancedQueryParamMapper queryParamMapper;
     private final AdvancedSearchIndexService searchIndexService;
+    private final AdvancedSearchCsvService csvService;
     private final ApiToResponseMapper apiToResponseMapper;
     private final UpsertCompanyService upsertCompanyService;
     private final ConfiguredIndexNamesProvider indices;
     private final AdvancedSearchDeleteService advancedSearchDeleteService;
 
     public AdvancedSearchController(AdvancedQueryParamMapper queryParamMapper,
-        AdvancedSearchIndexService searchIndexService, ApiToResponseMapper apiToResponseMapper,
+        AdvancedSearchIndexService searchIndexService, AdvancedSearchCsvService csvService, ApiToResponseMapper apiToResponseMapper,
         UpsertCompanyService upsertCompanyService, ConfiguredIndexNamesProvider indices,
                                     AdvancedSearchDeleteService advancedSearchDeleteService) {
         this.queryParamMapper = queryParamMapper;
         this.searchIndexService = searchIndexService;
+        this.csvService = csvService;
         this.apiToResponseMapper = apiToResponseMapper;
         this.upsertCompanyService = upsertCompanyService;
         this.advancedSearchDeleteService = advancedSearchDeleteService;
@@ -101,9 +105,8 @@ public class AdvancedSearchController {
         return apiToResponseMapper.map(responseObject);
     }
 
-    @GetMapping("/csv")
-    public ResponseEntity<Object> searchToCsv(@RequestParam(name = START_INDEX_QUERY_PARAM, required = false) Integer startIndex,
-                                         @RequestParam(name = COMPANY_NAME_QUERY_PARAM, required = false) String companyName,
+    @GetMapping(value = "/csv", produces = {"text/csv", MediaType.APPLICATION_JSON_VALUE})
+    public ResponseEntity<Object> searchToCsv(@RequestParam(name = COMPANY_NAME_QUERY_PARAM, required = false) String companyName,
                                          @RequestParam(name = LOCATION_QUERY_PARAM, required = false) String location,
                                          @RequestParam(name = INCORPORATED_FROM_QUERY_PARAMETER, required = false) String incorporatedFrom,
                                          @RequestParam(name = INCORPORATED_TO_QUERY_PARAMETER, required = false) String incorporatedTo,
@@ -114,21 +117,37 @@ public class AdvancedSearchController {
                                          @RequestParam(name = DISSOLVED_FROM_QUERY_PARAMETER, required = false) String dissolvedFrom,
                                          @RequestParam(name = DISSOLVED_TO_QUERY_PARAMETER, required = false) String dissolvedTo,
                                          @RequestParam(name = COMPANY_NAME_EXCLUDES, required = false) String companyNameExcludes,
-                                         @RequestParam(name = SIZE_PARAM, required = false) Integer size,
                                          @RequestHeader(REQUEST_ID_HEADER_NAME) String requestId) {
 
-        ResponseObject<Company> responseObject = searchCompanies(startIndex, companyName, location,
-                incorporatedFrom, incorporatedTo, companyStatusList,
-                sicCodes, companyTypeList, companySubtypeList,
-                dissolvedFrom, dissolvedTo,
-                companyNameExcludes, size, requestId);
-        String csv = getCsvFromResponse(responseObject);
+        getLogger().info("CSV export request received, request id: " + requestId);
 
-        ResponseEntity<Object> mapped = apiToResponseMapper.map(responseObject);
-        if (mapped.getStatusCode() == HttpStatus.OK) {
-            return ResponseEntity.status(HttpStatus.OK).body(csv);
+        AdvancedSearchQueryParams queryParams;
+        try {
+            // start_index and size are deliberately not supported: the export always returns every match
+            queryParams = queryParamMapper.mapAdvancedQueryParameters(null, companyName, location,
+                    incorporatedFrom, incorporatedTo, companyStatusList, sicCodes, companyTypeList,
+                    companySubtypeList, dissolvedFrom, dissolvedTo, companyNameExcludes, null);
+        } catch (DateFormatException dfe) {
+            return apiToResponseMapper.map(new ResponseObject<>(ResponseStatus.DATE_FORMAT_ERROR, null));
+        } catch (MappingException me) {
+            return apiToResponseMapper.map(new ResponseObject<>(ResponseStatus.MAPPING_ERROR, null));
+        } catch (SizeException se) {
+            return apiToResponseMapper.map(new ResponseObject<>(ResponseStatus.ADVANCED_SIZE_PARAMETER_ERROR, null));
         }
-        return mapped;
+
+        Optional<StreamingResponseBody> csvBody;
+        try {
+            csvBody = csvService.prepareCsv(queryParams, requestId);
+        } catch (SearchException se) {
+            return apiToResponseMapper.map(new ResponseObject<>(ResponseStatus.SEARCH_ERROR, null));
+        }
+
+        if (csvBody.isEmpty()) {
+            return apiToResponseMapper.map(new ResponseObject<>(ResponseStatus.SEARCH_NOT_FOUND, null));
+        }
+        return ResponseEntity.status(HttpStatus.OK)
+                .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
+                .body(csvBody.get());
     }
 
     private ResponseObject<Company> searchCompanies(Integer startIndex, String companyName, String location,
@@ -234,48 +253,5 @@ public class AdvancedSearchController {
             responseObject = advancedSearchDeleteService.deleteCompanyByNumber(companyNumber);
         }
         return apiToResponseMapper.map(responseObject);
-    }
-
-    private String getCsvFromResponse(ResponseObject<Company> responseObject) {
-        List<Company> companies = responseObject.getData().getItems();
-        StringBuilder csvBody = new StringBuilder("company_name,company_number,company_status,company_type,company_subtype,dissolution_date,incorporation_date,removed_date,registered_date,nature_of_business,registered_office_address\n");
-
-        for (Company company : companies) {
-            String line = escapeReservedCsvCharacters(company.getCompanyName()) + "," +
-                    checkNull(company.getCompanyNumber()) + "," +
-                    checkNull(company.getCompanyStatus()) + "," +
-                    checkNull(company.getCompanyType()) + "," +
-                    checkNull(company.getCompanySubtype()) + "," +
-                    checkNull(company.getDateOfCessation()) + "," +
-                    checkNull(company.getDateOfCreation()) + "," +
-                    checkNull(company.getDateOfCessation()) + "," +
-                    checkNull(company.getDateOfCreation()) + "," +
-                    escapeReservedCsvCharacters(checkNull(company.getSicCodes())) + "," +
-                    escapeReservedCsvCharacters(getAddressAsString(company.getRegisteredOfficeAddress())) + "\n";
-            csvBody.append(line);
-        }
-
-        return csvBody.toString();
-    }
-
-    private String checkNull(Object str) {
-        if (str == null) {
-            return "";
-        }
-        return str.toString();
-    }
-
-    private String getAddressAsString(Address address) {
-        StringBuilder builder = new StringBuilder();
-        builder.append(address.getAddressLine1());
-        builder.append("\s");
-        builder.append(address.getLocality());
-        builder.append("\s");
-        if (address.getCountry() != null) {
-            builder.append(address.getCountry());
-            builder.append("\s");
-        }
-        builder.append(address.getPostalCode());
-        return builder.toString();
     }
 }

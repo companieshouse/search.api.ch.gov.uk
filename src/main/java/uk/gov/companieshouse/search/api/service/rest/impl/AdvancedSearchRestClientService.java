@@ -4,7 +4,9 @@ import static org.elasticsearch.client.RequestOptions.DEFAULT;
 
 import org.elasticsearch.action.delete.DeleteRequest;
 import org.elasticsearch.action.delete.DeleteResponse;
+import org.elasticsearch.action.search.ClearScrollRequest;
 import org.elasticsearch.action.search.SearchRequest;
+import org.elasticsearch.action.search.SearchScrollRequest;
 import org.elasticsearch.action.search.SearchResponse;
 import org.elasticsearch.action.update.UpdateRequest;
 import org.elasticsearch.action.update.UpdateResponse;
@@ -30,6 +32,16 @@ public class AdvancedSearchRestClientService implements RestClientService {
     @Override
     public SearchResponse search(SearchRequest searchRequest) throws IOException {
         return advancedRestClient.search(searchRequest, DEFAULT);
+    }
+
+    public SearchResponse scroll(SearchScrollRequest scrollRequest) throws IOException {
+        return advancedRestClient.scroll(scrollRequest, DEFAULT);
+    }
+
+    public void clearScroll(String scrollId) throws IOException {
+        ClearScrollRequest clearScrollRequest = new ClearScrollRequest();
+        clearScrollRequest.addScrollId(scrollId);
+        advancedRestClient.clearScroll(clearScrollRequest, DEFAULT);
     }
 
     @Override

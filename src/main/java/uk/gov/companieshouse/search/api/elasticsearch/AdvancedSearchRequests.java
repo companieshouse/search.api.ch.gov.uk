@@ -2,6 +2,8 @@ package uk.gov.companieshouse.search.api.elasticsearch;
 
 import org.elasticsearch.action.search.SearchRequest;
 import org.elasticsearch.action.search.SearchResponse;
+import org.elasticsearch.action.search.SearchScrollRequest;
+import org.elasticsearch.common.unit.TimeValue;
 import org.elasticsearch.search.SearchHits;
 import org.elasticsearch.search.builder.SearchSourceBuilder;
 import org.springframework.stereotype.Component;
@@ -48,5 +50,32 @@ public class AdvancedSearchRequests {
         SearchResponse searchResponse = restClientService.search(searchRequest);
 
         return searchResponse.getHits();
+    }
+
+    /**
+     * Opens a scroll over every company matching the query, bypassing the max result window
+     * so that exports are not limited to 10,000 results.
+     */
+    public SearchResponse startScroll(AdvancedSearchQueryParams queryParams, int batchSize,
+                                      TimeValue keepAlive) throws IOException {
+        SearchRequest searchRequest = new SearchRequest();
+        searchRequest.indices(indices.advanced());
+        searchRequest.scroll(keepAlive);
+
+        SearchSourceBuilder sourceBuilder = new SearchSourceBuilder();
+        sourceBuilder.size(batchSize);
+        sourceBuilder.trackTotalHits(true);
+        sourceBuilder.sort("_doc");
+
+        searchRequest.source(sourceBuilder.query(advancedSearchQueries.buildAdvancedSearchQuery(queryParams)));
+        return restClientService.search(searchRequest);
+    }
+
+    public SearchResponse continueScroll(String scrollId, TimeValue keepAlive) throws IOException {
+        return restClientService.scroll(new SearchScrollRequest(scrollId).scroll(keepAlive));
+    }
+
+    public void clearScroll(String scrollId) throws IOException {
+        restClientService.clearScroll(scrollId);
     }
 }
